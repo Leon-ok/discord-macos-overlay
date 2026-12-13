@@ -33,21 +33,28 @@ It's a small mod for the Discord desktop app. It doesn't use Vencord or any othe
 
 ## Install
 
-```sh
-./scripts/install-mod.sh
-```
+1. Download **Discord-Mac-Overlay.zip** from the
+   [latest release](https://github.com/Leon-ok/discord-macos-overlay/releases/latest) and unzip it.
+   The app works from any folder; Applications is just a tidy place for it.
+2. Open it. The first time, macOS says it can't verify the app, because it isn't notarized by Apple.
+   Click **Done**, then go to System Settings → Privacy & Security, scroll down, click **Open Anyway**
+   next to Discord Mac Overlay, and confirm.
+3. Click **Allow Access…**, then **Allow** in the window that opens. macOS protects Discord's files, and
+   this gives the app permission to change them. You only do this once.
+4. Click **Install**, then **Restart Discord**.
 
-Run this in Terminal. macOS protects Discord's files from other apps, so if Terminal can't open
-them, allow it when asked, or give Terminal Full Disk Access in System Settings → Privacy & Security.
-Then quit and reopen Discord.
+Open the app again any time to **Update** to a new version or to **Uninstall**. It checks for updates
+when it opens. The overlay runs inside Discord, so the app doesn't need to be open, or even kept:
+deleting the app doesn't remove the overlay. Use **Uninstall…** for that.
 
-The script makes one change inside Discord: a three-line loader in
+The app makes one change inside Discord: a three-line loader in
 `~/Library/Application Support/discord/app-*/modules/discord_desktop_core-*/discord_desktop_core/index.js`.
-It saves the original next to it as `index.js.mac-overlay-original`. The mod itself is copied to
+It saves the original next to it as `index.js.mac-overlay-original`. The mod itself goes in
 `~/Library/Application Support/DiscordMacOverlay/mod`. After that, the mod adds the loader to new
-Discord versions by itself whenever Discord updates.
+Discord versions by itself whenever Discord updates. Uninstalling puts the original back.
 
-To remove it, run `./scripts/uninstall-mod.sh` in Terminal and reopen Discord.
+You can also install from Terminal: run `./scripts/install-mod.sh` from this repository, or
+`./scripts/uninstall-mod.sh` to remove it.
 
 > Modifying the Discord client is against Discord's Terms of Service. This mod also relies on
 > Discord's internal code, so a Discord update can break it until it's fixed. It never stops Discord
@@ -60,6 +67,8 @@ To remove it, run `./scripts/uninstall-mod.sh` in Terminal and reopen Discord.
 | `mod/main.js` | Discord's main process | Injects `pip.js` into Discord's window. Turns the window `pip.js` opens into a floating macOS panel that shows on every desktop. Handles showing and hiding, dragging, momentum and springs, tucking away, the right-click menu and the shortcut. Keeps the loader installed across Discord updates. |
 | `mod/pip/pip.js` | Discord's main window | Finds Discord's internal stores (call participants, who is speaking, video streams). Picks who to show, opens the floating window and draws it. Shows video by taking its own hold on the same streams Discord's call view uses, so no screen capture is involved. |
 | `mod/pip/pip.css` | The floating window | The macOS look: SF Pro, glass controls and the speaking ring. |
+| `mod/manifest.json` | | The version number. |
+| `installer/` | | The Discord Mac Overlay app (SwiftUI). It installs, updates and uninstalls the mod; the mod is bundled inside it, and newer versions come from this repository's GitHub releases. |
 
 The two parts talk through `console.log` messages starting with `__MAC_OVERLAY__`, which `main.js`
 reads from the window's console. Calls go the other way through `window.__macPip`.
@@ -86,3 +95,17 @@ node scripts/dev.mjs main 'pip.win.getBounds()'
 ```
 
 Changes to `main.js` take effect when Discord restarts.
+
+## Building and releasing
+
+```sh
+./scripts/build-app.sh   # builds dist/Discord Mac Overlay.app, with the current mod inside
+./scripts/release.sh     # builds it and publishes a GitHub release for the version in mod/manifest.json
+```
+
+To release a new version, raise `version` in `mod/manifest.json`, commit, then run
+`./scripts/release.sh`. It uploads the app (`Discord-Mac-Overlay.zip`) and the mod on its own
+(`mod.zip`), which installed copies of the app download when you click Update. The app finds
+releases through the repository's `origin` remote, and can only download them while the repository
+is public.
+

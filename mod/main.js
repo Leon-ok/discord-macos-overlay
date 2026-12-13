@@ -716,6 +716,9 @@ function stubSource() {
 }
 
 function patchInstalledVersions() {
+  // Only while the mod is installed: after an uninstall, a Discord that's still running must not put the
+  // loader back when it quits.
+  if (!fs.existsSync(path.join(DATA_DIR, "mod", "main.js"))) return;
   const root = path.join(os.homedir(), "Library", "Application Support", "discord");
   for (const appDir of fs.readdirSync(root).filter((n) => /^app-\d/.test(n))) {
     const modules = path.join(root, appDir, "modules");
@@ -784,4 +787,10 @@ function reload() {
 
 app.whenReady().then(guard("dev server", startDevServer));
 
-log(`loaded (Discord ${app.getVersion()}, Electron ${process.versions.electron}, mod at ${MOD_DIR})`);
+let modVersion = "unknown";
+try {
+  modVersion = JSON.parse(fs.readFileSync(path.join(MOD_DIR, "manifest.json"), "utf8")).version;
+} catch {
+  // no manifest
+}
+log(`loaded ${modVersion} (Discord ${app.getVersion()}, Electron ${process.versions.electron}, mod at ${MOD_DIR})`);
