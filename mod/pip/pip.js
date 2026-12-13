@@ -87,6 +87,8 @@
       }
       if (!found.audio && typeof value.toggleSelfMute === "function" && typeof value.toggleSelfDeaf === "function") found.audio = value;
       if (!found.voice && typeof value.selectVoiceChannel === "function" && typeof value.disconnect === "function") found.voice = value;
+      // Discord's WindowVisibilityVideoManager, which stops incoming video while Discord is hidden.
+      if (!found.videoSaver && typeof value.isIncomingVideoEnabled === "function" && typeof value.setIncomingVideoEnabled === "function") found.videoSaver = value;
       // Participant types: { STREAM: 0, HIDDEN_STREAM: 1, USER: 2, ACTIVITY: 3 }.
       if (typeof value.HIDDEN_STREAM === "number" && typeof value.USER === "number" && typeof value.STREAM === "number") found.types = value;
     });
@@ -101,7 +103,7 @@
       else if (!found.transitionTo && source.includes("transitionTo - Transitioning to")) found.transitionTo = value;
       else if (!found.watchStream && source.includes('type:"STREAM_WATCH",streamKey')) found.watchStream = value;
     });
-    found.missing.push(...[...FUNCTIONS, "audio", "voice"].filter((k) => !found[k]));
+    found.missing.push(...[...FUNCTIONS, "audio", "voice", "videoSaver"].filter((k) => !found[k]));
     found.ready = !!found.acquireStream;
     return found;
   }
@@ -480,7 +482,62 @@
     if (visible === state.visible) return;
     state.visible = visible;
     send("visible", { visible });
+    videoHoldChanged(visible);
     if (visible) reportSizes();
+  }
+
+  // MARK: Keeping video on
+
+  // 30 seconds after Discord's own window stops being visible, Discord stops receiving video to save
+  // bandwidth (its WindowVisibilityVideoManager). Audio and speaking keep working, but the overlay
+  // would freeze on the last frame. Discord makes an exception for its own call pop-outs; the overlay
+  // gets the same one: while it's showing, incoming video can't be turned off.
+  let videoHold = null;
+
+  function holdVideo() {
+    const saver = d && d.videoSaver;
+    if (!saver || videoHold) return;
+    try {
+      const hadOwn = Object.prototype.hasOwnProperty.call(saver, "setIncomingVideoEnabled");
+      const original = saver.setIncomingVideoEnabled;
+      saver.setIncomingVideoEnabled = function (enabled) {
+        return original.call(this, enabled || state.visible === true);
+      };
+      videoHold = { saver, original, hadOwn };
+    } catch (error) {
+      debug(`can't keep video on: ${error}`);
+    }
+  }
+
+  function videoHoldChanged(visible) {
+    if (!videoHold) return;
+    const { saver } = videoHold;
+    try {
+      if (visible) saver.setIncomingVideoEnabled(true);
+      else restartCountdown(saver);
+    } catch (error) {
+      debug(`keeping video on failed: ${error}`);
+    }
+  }
+
+  // While Discord is still hidden, start its 30-second countdown again, as if Discord had just been hidden.
+  function restartCountdown(saver) {
+    const timer = saver.disableVideoTimer;
+    if (saver.discordVisible !== false || !saver.isIncomingVideoEnabled() || !timer || typeof timer.start !== "function") return;
+    timer.start(saver.HIDDEN_WINDOW_DISABLE_VIDEO_DURATION_MS || 30000, () => saver.setIncomingVideoEnabled(false));
+  }
+
+  function releaseVideoHold() {
+    if (!videoHold) return;
+    const { saver, original, hadOwn } = videoHold;
+    if (hadOwn) saver.setIncomingVideoEnabled = original;
+    else delete saver.setIncomingVideoEnabled;
+    videoHold = null;
+    try {
+      restartCountdown(saver);
+    } catch {
+      // Discord's own timer takes over again when its window next changes visibility
+    }
   }
 
   function update() {
@@ -584,6 +641,7 @@
         listening.push(store);
       }
     }
+    holdVideo();
     debug(`ready${d.missing.length ? ` (not found: ${d.missing.join(", ")})` : ""}`);
     queueUpdate();
   }
@@ -640,13 +698,16 @@
     },
     debugState() {
       const view = state.view && { key: state.view.key, main: state.view.main, inset: state.view.inset };
-      return { ...state, view, slots: { main: slots.main.streamId, inset: slots.inset.streamId }, ready: !!d, missing: d && d.missing, window: !!pip && !pip.closed };
+      const saver = d && d.videoSaver;
+      const incomingVideo = saver ? { enabled: saver.isIncomingVideoEnabled(), discordVisible: saver.discordVisible, held: !!videoHold } : null;
+      return { ...state, view, slots: { main: slots.main.streamId, inset: slots.inset.streamId }, incomingVideo, ready: !!d, missing: d && d.missing, window: !!pip && !pip.closed };
     },
     destroy() {
       clearInterval(waiting);
       clearInterval(ticker);
       for (const store of listening) store.removeChangeListener(queueUpdate);
       releaseVideo();
+      releaseVideoHold();
       delete window.__macPip;
     },
   };
