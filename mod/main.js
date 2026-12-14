@@ -34,9 +34,8 @@ const MAX_SPRING_SPEED = 3000; // points per second; keeps hard throws from over
 const SPRING_RESPONSE = 0.42; // seconds; how quickly the window glides into place
 const SPRING_DAMPING = 0.84; // below 1 gives a slight, natural settle
 const CLICK_SLOP = 4; // movement under which a press counts as a click
-const DOUBLE_CLICK_TIME = 300; // milliseconds a click waits for a second one before returning to the call
-const SMALL_LONG_SIDE = 260; // the two sizes a double-click switches between
-const LARGE_LONG_SIDE = 480;
+const UNSTASH_CLICK_GUARD = 300; // milliseconds after a click brings the window back in which clicks are ignored
+const CORNER_SIZE = 24; // a press this close to a corner resizes the window (pip.css sizes the same zones)
 const MIN_LONG_SIDE = 150;
 const DEFAULT_LONG_SIDE = 300;
 
@@ -158,7 +157,7 @@ app.on("web-contents-created", guard("web-contents-created", (_event, webContent
 
 // MARK: - The floating window
 
-let pip = null; // { win, shown, hovered, drag, anim, fade, hoverTimer }
+let pip = null; // { win, shown, hovered, corner, drag, anim, fade, hoverTimer }
 
 function pipSize(aspect, longSide = state.longSide) {
   return aspect >= 1
@@ -224,21 +223,14 @@ function pipWindowOptions() {
 function adoptPip(win) {
   if (pip && !pip.win.isDestroyed()) pip.win.destroy(); // left over from before a reload
   log("floating window created", { id: win.id, bounds: win.getBounds() });
-  pip = { win, shown: false, hovered: false, drag: null, anim: null, fade: null, hoverTimer: null };
+  pip = { win, shown: false, hovered: false, corner: null, drag: null, anim: null, fade: null, hoverTimer: null };
 
   win.setAlwaysOnTop(true, "floating");
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   win.setAspectRatio(state.aspect);
   if (!isOnScreen(win.getBounds())) win.setBounds({ ...win.getBounds(), ...defaultPosition(win.getBounds()) });
 
-  // After resizing it by an edge, put it back against the screen edge.
-  win.on("resized", guard("resized", () => {
-    const b = win.getBounds();
-    state.longSide = Math.max(b.width, b.height);
-    saveState();
-    callMain("onResized()");
-    if (!state.stashed && !pip.drag) springTo(edgeOrigin(screen.getDisplayMatching(b).workArea, b, b));
-  }));
+  win.on("resized", guard("resized", afterResize)); // resized natively, by an edge
   win.on("closed", guard("closed", () => {
     if (pip && pip.win === win) {
       clearInterval(pip.hoverTimer);
@@ -300,6 +292,7 @@ function setPipVisible(visible) {
   if (!pipAlive() || pip.shown === visible) return;
   const { win } = pip;
   pip.shown = visible;
+  cancelDrag(); // a press can't finish on a window that's going away, and one left from before it hid is stale
   if (visible) {
     if (!win.isVisible()) {
       if (!isOnScreen(win.getBounds())) {
@@ -313,7 +306,11 @@ function setPipVisible(visible) {
     }
     fade(1, 180);
   } else {
-    fade(0, 140, () => pipAlive() && !pip.shown && pip.win.hide());
+    fade(0, 140, () => {
+      if (!pipAlive() || pip.shown) return;
+      cancelDrag(); // pressed while it faded out
+      pip.win.hide();
+    });
   }
 }
 
@@ -346,16 +343,33 @@ function rememberPosition(b) {
   saveState();
 }
 
-// The page can't see the mouse reliably in a window that never becomes key, so hover is tracked here.
+// The page can't see the mouse in a window that never becomes key, so hover is tracked here: whether
+// the pointer is over the window, and which corner it's in, for the resize grip.
 function updateHover() {
   if (!pipAlive() || !pip.win.isVisible()) return;
   const p = screen.getCursorScreenPoint();
   const b = pip.win.getBounds();
-  const inside = !!pip.drag || (p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height);
+  const over = p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+  const inside = !!pip.drag || over;
   if (inside !== pip.hovered) {
     pip.hovered = inside;
     callMain(`setHovered(${inside})`);
   }
+  const corner = pip.drag ? pip.drag.corner : over && !state.stashed ? cornerAt(b, p) : null;
+  if (corner !== pip.corner) {
+    pip.corner = corner;
+    callMain(`setCorner(${JSON.stringify(corner)})`);
+  }
+}
+
+// The corner of the window `point` is in, if any: "nw", "ne", "sw" or "se". Matches the zones in pip.css.
+function cornerAt(b, point) {
+  const zone = Math.min(CORNER_SIZE, Math.min(b.width, b.height) / 4);
+  const dx = point.x - b.x;
+  const dy = point.y - b.y;
+  const vertical = dy < zone ? "n" : dy >= b.height - zone ? "s" : "";
+  const horizontal = dx < zone ? "w" : dx >= b.width - zone ? "e" : "";
+  return vertical && horizontal ? vertical + horizontal : null;
 }
 
 // Where the window goes when it changes to `size`: against the screen edges it touches, otherwise
@@ -383,16 +397,14 @@ function resizeAnchored(size) {
 
 const maxLongSide = (area) => Math.min(area.width, area.height) * 0.7;
 
-// Double-click: switch between a small and a large window, like double-tapping picture in picture on iOS.
-function toggleSize() {
-  if (!pipAlive() || state.stashed) return;
+// After resizing it by a corner or an edge: remember the size, and put it back against the screen edge.
+function afterResize() {
+  if (!pipAlive()) return;
   const b = pip.win.getBounds();
-  const area = screen.getDisplayMatching(b).workArea;
-  const current = Math.max(b.width, b.height);
-  const large = Math.min(LARGE_LONG_SIDE, maxLongSide(area));
-  state.longSide = current < (SMALL_LONG_SIDE + large) / 2 ? large : SMALL_LONG_SIDE;
+  state.longSide = Math.max(b.width, b.height);
   saveState();
-  springTo(anchoredBounds(pipSize(state.aspect, state.longSide)));
+  callMain("onResized()");
+  if (!state.stashed && !pip.drag) springTo(edgeOrigin(screen.getDisplayMatching(b).workArea, b, b));
 }
 
 // Changes the window's shape when a different camera is shown.
@@ -457,17 +469,43 @@ function springTo(target, velocity = { x: 0, y: 0 }) {
   });
 }
 
-// MARK: Dragging, throwing, tucking away and clicking
+// MARK: Dragging, throwing, tucking away, resizing and clicking
 
-function dragStart() {
+const CORNERS = ["nw", "ne", "sw", "se"];
+
+// A press on the window: it moves the window, or, from one of its corners, resizes it.
+function dragStart(corner) {
   if (!pipAlive()) return;
   stopLoop("anim");
   if (pip.drag) pip.drag.loop.stop();
   const cursor = screen.getCursorScreenPoint();
   const b = pip.win.getBounds();
-  const drag = { offsetX: cursor.x - b.x, offsetY: cursor.y - b.y, startX: cursor.x, startY: cursor.y, moved: false, samples: [] };
+  const drag = {
+    corner: CORNERS.includes(corner) && !state.stashed ? corner : null,
+    start: b,
+    offsetX: cursor.x - b.x,
+    offsetY: cursor.y - b.y,
+    startX: cursor.x,
+    startY: cursor.y,
+    moved: false,
+    samples: [],
+  };
+  if (drag.corner) drag.maxLongSide = resizeLimit(drag);
   pip.drag = drag;
-  drag.loop = frameLoop((now) => dragTick(drag, now));
+  drag.loop = frameLoop((now) => (drag.corner ? resizeTick(drag) : dragTick(drag, now)));
+}
+
+// Ends a press that pip.js can't finish: when the window hides while the button is down (say, Discord
+// comes to the front), the release happens over another app and never reaches the page. Without this
+// the window would keep following the pointer when it shows again.
+function cancelDrag() {
+  if (!pip || !pip.drag) return;
+  const drag = pip.drag;
+  drag.loop.stop();
+  pip.drag = null;
+  if (!drag.moved) return;
+  if (drag.corner) afterResize();
+  else settle({ x: 0, y: 0 });
 }
 
 // Follows the pointer exactly, once per display frame, and remembers recent positions for the throw.
@@ -478,7 +516,6 @@ function dragTick(drag, now) {
   while (drag.samples.length > 2 && now - drag.samples[0].t > 120) drag.samples.shift();
   if (!drag.moved && Math.hypot(c.x - drag.startX, c.y - drag.startY) > CLICK_SLOP) {
     drag.moved = true;
-    cancelPendingClick();
     if (state.stashed) {
       state.stashed = null;
       callMain("setStashed(null)");
@@ -489,6 +526,52 @@ function dragTick(drag, now) {
   const x = c.x - drag.offsetX;
   const y = c.y - drag.offsetY;
   if (x !== b.x || y !== b.y) pip.win.setBounds({ x, y, width: b.width, height: b.height });
+  return true;
+}
+
+// The size of the window as a multiple of its long side, for its current shape.
+function shapeOf(aspect) {
+  return aspect >= 1 ? { width: 1, height: 1 / aspect } : { width: aspect, height: 1 };
+}
+
+// How large a resize from `drag.corner` may make the window: no larger than usual for the screen, and
+// staying inside it, since the opposite corner stays put.
+function resizeLimit(drag) {
+  const { start, corner } = drag;
+  const area = screen.getDisplayMatching(start).workArea;
+  const room = {
+    width: corner.endsWith("w") ? start.x + start.width - area.x - EDGE_MARGIN : area.x + area.width - EDGE_MARGIN - start.x,
+    height: corner.startsWith("n") ? start.y + start.height - area.y - EDGE_MARGIN : area.y + area.height - EDGE_MARGIN - start.y,
+  };
+  const shape = shapeOf(state.aspect);
+  const fits = Math.min(room.width / shape.width, room.height / shape.height);
+  const current = Math.max(start.width, start.height);
+  return Math.max(MIN_LONG_SIDE, Math.min(maxLongSide(area), Math.max(fits, current)));
+}
+
+// Resizes the window from the corner being dragged, like a window on macOS: the opposite corner stays
+// put and the window keeps the video's shape, following the pointer along its diagonal.
+function resizeTick(drag) {
+  if (!pipAlive()) return false;
+  const c = screen.getCursorScreenPoint();
+  if (!drag.moved) {
+    if (Math.hypot(c.x - drag.startX, c.y - drag.startY) <= CLICK_SLOP) return true;
+    drag.moved = true;
+  }
+  const { start, corner } = drag;
+  const west = corner.endsWith("w");
+  const north = corner.startsWith("n");
+  const dx = (c.x - drag.startX) * (west ? -1 : 1);
+  const dy = (c.y - drag.startY) * (north ? -1 : 1);
+  const scale = 1 + (dx * start.width + dy * start.height) / (start.width ** 2 + start.height ** 2);
+  const size = pipSize(state.aspect, clamp(Math.max(start.width, start.height) * scale, MIN_LONG_SIDE, drag.maxLongSide));
+  const next = {
+    x: west ? start.x + start.width - size.width : start.x,
+    y: north ? start.y + start.height - size.height : start.y,
+    ...size,
+  };
+  const b = pip.win.getBounds();
+  if (next.x !== b.x || next.y !== b.y || next.width !== b.width || next.height !== b.height) pip.win.setBounds(next);
   return true;
 }
 
@@ -509,11 +592,9 @@ function dragEnd() {
   const drag = pip.drag;
   drag.loop.stop();
   pip.drag = null;
-  if (!drag.moved) {
-    handleClick();
-  } else {
-    settle(releaseVelocity(drag));
-  }
+  if (!drag.moved) handleClick();
+  else if (drag.corner) afterResize();
+  else settle(releaseVelocity(drag));
 }
 
 // After a drag, like iOS: work out where the throw would carry the window, then glide to the nearest
@@ -542,25 +623,13 @@ function settle(velocity) {
   springTo(target, velocity);
 }
 
-// A click on a tucked-away window brings it back. Otherwise a click takes you back to the call, once
-// it's clear no second click is coming, and a double-click switches between the small and large size.
-let pendingClick = null;
+// A click on a tucked-away window brings it back. Otherwise a click takes you back to the call.
 let ignoreClicksUntil = 0;
-
-function cancelPendingClick() {
-  clearTimeout(pendingClick);
-  pendingClick = null;
-}
 
 function handleClick() {
   if (Date.now() < ignoreClicksUntil) return;
-  if (pendingClick) {
-    cancelPendingClick();
-    toggleSize();
-    return;
-  }
   if (state.stashed) {
-    ignoreClicksUntil = Date.now() + DOUBLE_CLICK_TIME; // a double-click on the tab just brings it back
+    ignoreClicksUntil = Date.now() + UNSTASH_CLICK_GUARD; // a double-click on the tab just brings it back
     const b = pip.win.getBounds();
     const tab = { x: state.stashed === "left" ? b.x + b.width - STASH_VISIBLE / 2 : b.x + STASH_VISIBLE / 2, y: b.y + b.height / 2 };
     const area = screen.getDisplayNearestPoint({ x: Math.round(tab.x), y: Math.round(tab.y) }).workArea;
@@ -571,21 +640,16 @@ function handleClick() {
     springTo(clampToArea(area, b, { x, y: b.y }));
     return;
   }
-  pendingClick = setTimeout(guard("click", () => {
-    pendingClick = null;
-    callMain("openCall()");
-    showDiscord();
-  }), DOUBLE_CLICK_TIME);
+  callMain("openCall()");
+  showDiscord();
 }
 
 // MARK: Right-click menu
 
-// A native menu: who to show, the window's size, and returning to or hiding the call.
+// A native menu: who to show, the camera on screen shares, and returning to or hiding the call.
 function showMenu(model) {
   if (!pipAlive() || !model) return;
   const choose = (choice) => () => callMain(`choose(${JSON.stringify(choice)})`);
-  const b = pip.win.getBounds();
-  const large = Math.max(b.width, b.height) >= (SMALL_LONG_SIDE + LARGE_LONG_SIDE) / 2;
   const people = model.entries.map((entry) => ({
     label: entry.label,
     sublabel: entry.kind === "screen" && !entry.watching ? "Starts watching the stream" : undefined,
@@ -598,7 +662,6 @@ function showMenu(model) {
     { label: "Automatic", sublabel: "Whoever is talking", type: "checkbox", checked: !!model.auto, click: choose(null) },
     ...people,
     { type: "separator" },
-    { label: "Large Size", type: "checkbox", checked: large, click: guard("size", toggleSize) },
     {
       label: "Camera on Screen Shares",
       type: "checkbox",
@@ -677,7 +740,7 @@ function handleMessage(message) {
       setAspect(Number(payload.aspect));
       break;
     case "dragStart":
-      dragStart();
+      dragStart(payload.corner);
       break;
     case "dragEnd":
       dragEnd();

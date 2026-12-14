@@ -308,6 +308,62 @@ button:active {
   }
 }
 
+/* Corners: drag one to resize the window. They sit above the controls, so a press there never hits a
+   button, and are as large as the zones main.js uses for the grip: 24px, or a quarter of a small window. */
+
+.corner {
+  position: absolute;
+  width: min(24px, 25vmin);
+  height: min(24px, 25vmin);
+}
+
+.corner svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: #fff;
+  stroke-width: 3;
+  filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, 0.55));
+  opacity: 0;
+  transition: opacity 0.18s var(--ease);
+}
+
+/* The grip is drawn for the bottom-right corner and mirrored for the others. */
+.corner[data-corner="nw"] {
+  top: 0;
+  left: 0;
+  transform: scale(-1, -1);
+}
+
+.corner[data-corner="ne"] {
+  top: 0;
+  right: 0;
+  transform: scaleY(-1);
+}
+
+.corner[data-corner="sw"] {
+  bottom: 0;
+  left: 0;
+  transform: scaleX(-1);
+}
+
+.corner[data-corner="se"] {
+  right: 0;
+  bottom: 0;
+}
+
+:root.corner-nw .corner[data-corner="nw"] svg,
+:root.corner-ne .corner[data-corner="ne"] svg,
+:root.corner-sw .corner[data-corner="sw"] svg,
+:root.corner-se .corner[data-corner="se"] svg {
+  opacity: 0.9;
+}
+
+:root.stashed-left .corner,
+:root.stashed-right .corner {
+  display: none;
+}
+
 /* Tucked away at a screen edge: only a tab with a chevron stays visible. */
 
 .stash {

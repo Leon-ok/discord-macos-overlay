@@ -119,6 +119,7 @@
     forced: false, // shown with ⌃⌥O even though Discord is focused
     visible: null, // unknown until the first update, so that update always tells main.js
     hovered: false,
+    corner: null, // corner the pointer is in, where a press resizes the window (main.js keeps this up to date)
     stashed: null,
     pin: null, // { kind: "user" | "screen", userId } chosen in the menu; null follows who's talking
     showInset: true, // show the person's camera in a corner of their screen share
@@ -245,7 +246,9 @@
     screen: ICON(`<rect x="2.5" y="4" width="19" height="13" rx="2.2"/><path d="M8.5 20.5h7M12 17v3.5"/>`, true),
     leave: ICON(`<path d="M2.6 13.6c5.2-4.9 13.6-4.9 18.8 0 .5.5.6 1.2.3 1.8l-1 1.8c-.4.6-1.1.9-1.8.6l-2.9-1.1c-.6-.2-1-.8-1-1.5v-1.6a11.5 11.5 0 0 0-6 0v1.6c0 .7-.4 1.3-1 1.5l-2.9 1.1c-.7.3-1.4 0-1.8-.6l-1-1.8c-.3-.6-.2-1.3.3-1.8z"/>`),
     chevron: ICON(`<path d="M9.5 5.5l6.5 6.5-6.5 6.5"/>`, true),
+    grip: ICON(`<path d="M19 5v5a9 9 0 0 1-9 9H5"/>`, true), // drawn for the bottom-right corner
   };
+  const CORNERS = ["nw", "ne", "sw", "se"];
 
   const MARKUP = `
     <div id="stage">
@@ -270,6 +273,7 @@
           </div>
         </div>
       </div>
+      ${CORNERS.map((corner) => `<div class="corner" data-corner="${corner}">${ICONS.grip}</div>`).join("")}
       <div class="stash">${ICONS.chevron}</div>
     </div>`;
 
@@ -311,6 +315,7 @@
       mute: $('[data-action="mute"]'),
     };
 
+    // main.js moves the window while the button is down, or resizes it when the press is in a corner.
     let dragging = false;
     ui.stage.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 || event.ctrlKey || event.target.closest("button")) return;
@@ -320,7 +325,8 @@
         // not capturable
       }
       dragging = true;
-      send("dragStart");
+      const corner = event.target.closest("[data-corner]");
+      send("dragStart", { corner: corner ? corner.dataset.corner : null });
     });
     const endDrag = () => {
       if (!dragging) return;
@@ -330,6 +336,10 @@
     ui.stage.addEventListener("pointerup", endDrag);
     ui.stage.addEventListener("pointercancel", endDrag);
     ui.stage.addEventListener("lostpointercapture", endDrag);
+    // If the release was missed, the next movement shows the button is up.
+    ui.stage.addEventListener("pointermove", (event) => {
+      if (dragging && !(event.buttons & 1)) endDrag();
+    });
     doc.addEventListener(
       "wheel",
       (event) => {
@@ -375,6 +385,7 @@
   function applyClasses() {
     if (!ui) return;
     ui.root.classList.toggle("hovered", state.hovered);
+    for (const corner of CORNERS) ui.root.classList.toggle(`corner-${corner}`, state.corner === corner);
     ui.root.classList.toggle("stashed-left", state.stashed === "left");
     ui.root.classList.toggle("stashed-right", state.stashed === "right");
   }
@@ -669,6 +680,10 @@
     },
     setHovered(hovered) {
       state.hovered = hovered;
+      applyClasses();
+    },
+    setCorner(corner) {
+      state.corner = corner;
       applyClasses();
     },
     setStashed(side) {

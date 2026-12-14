@@ -16,8 +16,9 @@ It's a small mod for the Discord desktop app. It doesn't use Vencord or any othe
   in the corner.
 - **Appears when you leave Discord** and hides when you come back. It never takes focus from the app
   you're in.
-- **Click** to go back to the call. **Double-click** to switch between a small and a large size.
-  **Pinch** on the trackpad, or drag an edge, to resize.
+- **Click** to go back to the call.
+- **Drag a corner** to resize it. A grip shows on the corner under the pointer. You can also
+  **pinch** on the trackpad.
 - **Drag it anywhere.** When you let go, it keeps your throw's momentum and springs to the nearest
   screen edge. Drag it half off the screen, or flick it hard at the edge, to tuck it away. A tab stays
   visible; click the tab to bring it back.
@@ -25,7 +26,6 @@ It's a small mod for the Discord desktop app. It doesn't use Vencord or any othe
 - **Right-click** for a menu:
   - Show: Automatic, a specific person, or someone's screen share. Choosing a screen share you
     aren't watching starts watching it.
-  - Large Size.
   - Camera on Screen Shares.
   - Return to Call.
   - Hide for This Call.
@@ -64,7 +64,7 @@ You can also install from Terminal: run `./scripts/install-mod.sh` from this rep
 
 | File | Runs in | Does |
 | --- | --- | --- |
-| `mod/main.js` | Discord's main process | Injects `pip.js` into Discord's window. Turns the window `pip.js` opens into a floating macOS panel that shows on every desktop. Handles showing and hiding, dragging, momentum and springs, tucking away, the right-click menu and the shortcut. Keeps the loader installed across Discord updates. |
+| `mod/main.js` | Discord's main process | Injects `pip.js` into Discord's window. Turns the window `pip.js` opens into a floating macOS panel that shows on every desktop. Handles showing and hiding, dragging, momentum and springs, resizing, tucking away, the right-click menu and the shortcut. Keeps the loader installed across Discord updates. |
 | `mod/pip/pip.js` | Discord's main window | Finds Discord's internal stores (call participants, who is speaking, video streams). Picks who to show, opens the floating window and draws it. Shows video by taking its own hold on the same streams Discord's call view uses, so no screen capture is involved. |
 | `mod/pip/pip.css` | The floating window | The macOS look: SF Pro, glass controls and the speaking ring. |
 | `mod/manifest.json` | | The version number. |
