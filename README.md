@@ -23,10 +23,18 @@ It's a small mod for the Discord desktop app. It doesn't use Vencord or any othe
   screen edge. Drag it half off the screen, or flick it hard at the edge, to tuck it away. A tab stays
   visible; click the tab to bring it back.
 - **Hover** for mute and leave buttons, the person's name, and whether their mic is off.
+- **Shows new messages** in the call's chat: in a DM or group DM call, the DM itself. A message
+  drops in as a banner at the top, like a notification on iOS, then shrinks into a red badge with the
+  number of unread messages. The badge counts what Discord counts: every message in a DM, only
+  @mentions in a server's voice channel. It clears when you read the chat in Discord. A DM you muted
+  in Discord shows a dot and no banners. While you share your screen, in Streamer Mode, or when the
+  window is too small, there's no banner, only the badge. When the window is tucked away, the count
+  shows on the tab.
 - **Right-click** for a menu:
   - Show: Automatic, a specific person, or someone's screen share. Choosing a screen share you
     aren't watching starts watching it.
   - Camera on Screen Shares.
+  - Show Message Previews: turn the banners off and keep only the badge.
   - Return to Call.
   - Hide for This Call.
 - **⌃⌥O** hides it for the rest of the call, or shows it while Discord is in front.
@@ -65,7 +73,7 @@ You can also install from Terminal: run `./scripts/install-mod.sh` from this rep
 | File | Runs in | Does |
 | --- | --- | --- |
 | `mod/main.js` | Discord's main process | Injects `pip.js` into Discord's window. Turns the window `pip.js` opens into a floating macOS panel that shows on every desktop. Handles showing and hiding, dragging, momentum and springs, resizing, tucking away, the right-click menu and the shortcut. Keeps the loader installed across Discord updates. |
-| `mod/pip/pip.js` | Discord's main window | Finds Discord's internal stores (call participants, who is speaking, video streams). Picks who to show, opens the floating window and draws it. Shows video by taking its own hold on the same streams Discord's call view uses, so no screen capture is involved. |
+| `mod/pip/pip.js` | Discord's main window | Finds Discord's internal stores (call participants, who is speaking, video streams, unread messages). Picks who to show, opens the floating window and draws it. Shows video by taking its own hold on the same streams Discord's call view uses, so no screen capture is involved. |
 | `mod/pip/pip.css` | The floating window | The macOS look: SF Pro, glass controls and the speaking ring. |
 | `mod/manifest.json` | | The version number. |
 | `installer/` | | The Discord Mac Overlay app (SwiftUI). It installs, updates and uninstalls the mod; the mod is bundled inside it, and newer versions come from this repository's GitHub releases. |

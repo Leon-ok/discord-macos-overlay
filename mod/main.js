@@ -73,7 +73,7 @@ const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, 
 
 // MARK: - Persistent state
 
-let state = { x: null, y: null, longSide: DEFAULT_LONG_SIDE, aspect: 16 / 9, stashed: null, showInset: true };
+let state = { x: null, y: null, longSide: DEFAULT_LONG_SIDE, aspect: 16 / 9, stashed: null, showInset: true, showPreviews: true };
 try {
   state = { ...state, ...JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) };
 } catch {
@@ -115,6 +115,7 @@ async function injectMain(webContents) {
   discordFocused = isDiscordFocused();
   await callMain(`setDiscordFocused(${discordFocused})`);
   await callMain(`setShowInset(${state.showInset !== false})`);
+  await callMain(`setShowPreviews(${state.showPreviews !== false})`);
   log("injected pip.js into", webContents.getURL());
 }
 
@@ -646,7 +647,8 @@ function handleClick() {
 
 // MARK: Right-click menu
 
-// A native menu: who to show, the camera on screen shares, and returning to or hiding the call.
+// A native menu: who to show, the camera on screen shares, message previews, and returning to or
+// hiding the call.
 function showMenu(model) {
   if (!pipAlive() || !model) return;
   const choose = (choice) => () => callMain(`choose(${JSON.stringify(choice)})`);
@@ -670,6 +672,17 @@ function showMenu(model) {
         state.showInset = state.showInset === false;
         saveState();
         callMain(`setShowInset(${state.showInset})`);
+      }),
+    },
+    {
+      label: "Show Message Previews",
+      sublabel: "New messages in the call's chat",
+      type: "checkbox",
+      checked: state.showPreviews !== false,
+      click: guard("previews", () => {
+        state.showPreviews = state.showPreviews === false;
+        saveState();
+        callMain(`setShowPreviews(${state.showPreviews})`);
       }),
     },
     { type: "separator" },

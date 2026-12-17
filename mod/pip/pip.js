@@ -13,6 +13,8 @@
   const PREFIX = "__MAC_OVERLAY__";
   const PIP_NAME = "MAC_OVERLAY_PIP";
   const MIN_SHOW_MS = 2500; // keep showing someone at least this long before switching to a new speaker
+  const BANNER_MS = 4500; // how long a message banner stays before it shrinks into the badge
+  const BANNER_MIN_SIZE = { width: 180, height: 110 }; // smaller windows only get the badge
   const send = (action, data = {}) => console.log(PREFIX + JSON.stringify({ action, ...data }));
   const debug = (text) => send("log", { text: String(text) });
 
@@ -68,6 +70,9 @@
     "VoiceStateStore",
     "VideoStreamStore",
     "ApplicationStreamingStore",
+    "ReadStateStore",
+    "GuildRoleStore",
+    "StreamerModeStore",
   ];
   const REQUIRED = ["RTCConnectionStore", "ChannelRTCStore", "SpeakingStore", "UserStore", "MediaEngineStore"];
   const FUNCTIONS = ["acquireStream", "transitionTo", "watchStream"];
@@ -127,6 +132,9 @@
     shownId: null, // user shown in the window
     shownAt: 0,
     aspect: null,
+    previews: true, // show new messages in a banner (main.js keeps this up to date)
+    unread: { channelId: null, count: 0, dot: false }, // what the badge shows, from unreadState()
+    banner: false, // a message banner is showing
   };
 
   const me = () => d.stores.UserStore.getCurrentUser()?.id;
@@ -222,9 +230,9 @@
     return nick || user.globalName || user.global_name || user.username || "Unknown";
   }
 
-  function avatarURL(user) {
+  function avatarURL(user, size = 256) {
     try {
-      return user.getAvatarURL(guildId(), 256, false);
+      return user.getAvatarURL(guildId(), size, false);
     } catch {
       return "";
     }
@@ -247,6 +255,7 @@
     leave: ICON(`<path d="M2.6 13.6c5.2-4.9 13.6-4.9 18.8 0 .5.5.6 1.2.3 1.8l-1 1.8c-.4.6-1.1.9-1.8.6l-2.9-1.1c-.6-.2-1-.8-1-1.5v-1.6a11.5 11.5 0 0 0-6 0v1.6c0 .7-.4 1.3-1 1.5l-2.9 1.1c-.7.3-1.4 0-1.8-.6l-1-1.8c-.3-.6-.2-1.3.3-1.8z"/>`),
     chevron: ICON(`<path d="M9.5 5.5l6.5 6.5-6.5 6.5"/>`, true),
     grip: ICON(`<path d="M19 5v5a9 9 0 0 1-9 9H5"/>`, true), // drawn for the bottom-right corner
+    bubble: ICON(`<path d="M12 3.5c-5.2 0-9.5 3.4-9.5 7.7 0 2.4 1.3 4.5 3.4 6-.2 1.3-.9 2.5-1.9 3.4 2.1 0 3.9-.8 5.1-1.8.9.2 1.9.3 2.9.3 5.2 0 9.5-3.4 9.5-7.8S17.2 3.5 12 3.5z"/>`),
   };
   const CORNERS = ["nw", "ne", "sw", "se"];
 
@@ -273,8 +282,13 @@
           </div>
         </div>
       </div>
+      <div class="badge"><span class="badge-glyph">${ICONS.bubble}</span><span class="badge-count"></span></div>
+      <div class="banner glass">
+        <img class="banner-avatar" alt="">
+        <div class="banner-text"><div class="banner-name"></div><div class="banner-message"></div></div>
+      </div>
       ${CORNERS.map((corner) => `<div class="corner" data-corner="${corner}">${ICONS.grip}</div>`).join("")}
-      <div class="stash">${ICONS.chevron}</div>
+      <div class="stash"><span class="stash-count"></span>${ICONS.chevron}</div>
     </div>`;
 
   const actions = {
@@ -313,7 +327,18 @@
       nocamName: $(".nocam-name"),
       captionName: $(".caption-name"),
       mute: $('[data-action="mute"]'),
+      badge: $(".badge"),
+      badgeCount: $(".badge-count"),
+      stashCount: $(".stash-count"),
+      banner: $(".banner"),
+      bannerAvatar: $(".banner-avatar"),
+      bannerText: $(".banner-text"),
+      bannerName: $(".banner-name"),
+      bannerMessage: $(".banner-message"),
     };
+    state.banner = false; // a new window starts without the banner, its timer or the badge
+    bannerTimer = null;
+    state.unread = { channelId: null, count: 0, dot: false };
 
     // main.js moves the window while the button is down, or resizes it when the press is in a corner.
     let dragging = false;
@@ -373,7 +398,11 @@
     });
     ui.inset.addEventListener("resize", layoutInset);
     pip.addEventListener("resize", layoutInset);
+    for (const element of [ui.badge, ui.stashCount, ui.bannerText]) {
+      element.addEventListener("animationend", () => element.classList.remove("pop", "bump"));
+    }
     applyClasses();
+    renderUnread();
   }
 
   function setAspect(aspect) {
@@ -563,6 +592,7 @@
     }
     if (!channelId) {
       setVisible(false);
+      hideBanner();
       state.view = null;
       attach("main", null);
       attach("inset", null);
@@ -578,6 +608,7 @@
     attach("main", view ? view.main : null);
     attach("inset", view ? view.inset : null);
     render(view);
+    renderUnread();
     setVisible(!!view && !state.dismissed && (!state.focused || state.forced));
   }
 
@@ -604,6 +635,189 @@
   function openCall() {
     if (!state.channelId || !d.transitionTo) return;
     d.transitionTo(`/channels/${guildId() || "@me"}/${state.channelId}`);
+  }
+
+  // MARK: Unread messages
+
+  // The call's own chat: the DM itself in a DM or group DM call, the voice channel's chat in a server.
+  // The badge counts what Discord badges: every message in a DM, only @mentions in a server, where
+  // the chat is busier. A DM you muted in Discord shows a dot and no banners. Discord doesn't mark
+  // messages read while it's in the background, so the count grows until you open the chat.
+  function isPrivate(channelId) {
+    const channel = d.stores.ChannelStore?.getChannel?.(channelId);
+    if (!channel) return false;
+    return typeof channel.isPrivate === "function" ? channel.isPrivate() : !channel.guild_id;
+  }
+
+  function unreadState() {
+    const store = d.stores.ReadStateStore;
+    const channelId = state.channelId;
+    if (!store || !channelId) return { channelId, count: 0, dot: false };
+    const count = store.getMentionCount?.(channelId) || 0;
+    const dot = count === 0 && isPrivate(channelId) && !!store.hasUnread?.(channelId);
+    return { channelId, count, dot };
+  }
+
+  function renderUnread() {
+    if (!ui || !d) return;
+    const before = state.unread;
+    const now = unreadState();
+    state.unread = now;
+    const label = now.count > 99 ? "99+" : now.count > 0 ? String(now.count) : "";
+    if (ui.badgeCount.textContent !== label) {
+      ui.badgeCount.textContent = label;
+      ui.stashCount.textContent = label;
+    }
+    ui.root.classList.toggle("unread", now.count > 0 || now.dot);
+    ui.root.classList.toggle("unread-dot", now.count === 0 && now.dot);
+    if (now.count === 0) hideBanner();
+    // A new message that didn't get a banner makes the badge, or the tab when tucked away, pop.
+    if (now.channelId === before.channelId && now.count > before.count && !state.banner) {
+      replay(state.stashed ? ui.stashCount : ui.badge, "pop");
+    }
+  }
+
+  let unreadQueued = false;
+  function queueUnread() {
+    if (unreadQueued) return;
+    unreadQueued = true;
+    Promise.resolve().then(() => {
+      unreadQueued = false;
+      try {
+        renderUnread();
+      } catch (error) {
+        debug(`unread failed: ${error && error.stack}`);
+      }
+    });
+  }
+
+  function replay(element, animation) {
+    element.classList.remove(animation);
+    void element.offsetWidth; // restart the animation
+    element.classList.add(animation);
+  }
+
+  // Runs while Discord dispatches a new message, after its stores have handled it and before the badge
+  // updates (queueUnread waits for the dispatch to finish), so a higher count means Discord counted it:
+  // not your own, not from someone you blocked, not in a muted DM, and a mention in a server.
+  function onMessage(action) {
+    try {
+      const { channelId, message, optimistic } = action || {};
+      if (!d || !ui || !message || optimistic || channelId !== state.channelId || state.unread.channelId !== channelId) return;
+      if (unreadState().count <= state.unread.count) return;
+      if (state.visible && !state.stashed && previewsAllowed() && BANNER_TYPES.has(message.type || 0)) showBanner(message);
+    } catch (error) {
+      debug(`message banner failed: ${error && error.stack}`);
+    }
+  }
+
+  // Ordinary messages and replies; others, such as "added someone to the group", only count.
+  const BANNER_TYPES = new Set([0, 19]);
+
+  // No message text on screen while you share your screen or Discord is in Streamer Mode, or when the
+  // window is too small for it to fit without covering the person.
+  function previewsAllowed() {
+    if (!state.previews || !pip || pip.closed) return false;
+    if (d.stores.StreamerModeStore?.enabled) return false;
+    if (d.stores.ApplicationStreamingStore?.getCurrentUserActiveStream?.()) return false;
+    return pip.innerWidth >= BANNER_MIN_SIZE.width && pip.innerHeight >= BANNER_MIN_SIZE.height;
+  }
+
+  let bannerTimer = null;
+
+  function showBanner(message) {
+    const author = (message.author && d.stores.UserStore.getUser(message.author.id)) || message.author || {};
+    const avatar = avatarURL(author, 64);
+    ui.bannerName.textContent = (message.member && message.member.nick) || displayName(author);
+    if (ui.bannerAvatar.getAttribute("src") !== avatar) ui.bannerAvatar.src = avatar;
+    ui.bannerAvatar.style.visibility = avatar ? "" : "hidden";
+    ui.bannerMessage.replaceChildren(...previewNodes(message));
+    if (state.banner) replay(ui.bannerText, "bump"); // a newer message replaces the one showing
+    state.banner = true;
+    ui.root.classList.add("banner-shown");
+    scheduleBannerHide(BANNER_MS);
+  }
+
+  // The banner stays while the pointer is over the window, like a notification you're reading.
+  function scheduleBannerHide(delay) {
+    if (bannerTimer) pip.clearTimeout(bannerTimer);
+    // The floating window's timers keep running while Discord is in the background.
+    bannerTimer = pip.setTimeout(() => {
+      bannerTimer = null;
+      if (state.hovered) scheduleBannerHide(500);
+      else hideBanner();
+    }, delay);
+  }
+
+  function hideBanner() {
+    if (bannerTimer && pip && !pip.closed) pip.clearTimeout(bannerTimer);
+    bannerTimer = null;
+    state.banner = false;
+    if (ui) ui.root.classList.remove("banner-shown");
+  }
+
+  // The message as plain text: mentions and emoji by name, no Markdown, spoilers blanked out.
+  function previewNodes(message) {
+    const text = previewText(message);
+    const nodes = [];
+    const parts = text.split(/\|\|([\s\S]+?)\|\|/);
+    parts.forEach((part, i) => {
+      if (i % 2 === 0) {
+        if (part) nodes.push(ui.doc.createTextNode(part));
+        return;
+      }
+      const spoiler = ui.doc.createElement("span");
+      spoiler.className = "spoiler";
+      spoiler.textContent = "\u00a0".repeat(Math.min(14, Math.max(4, part.length)));
+      nodes.push(spoiler);
+    });
+    return nodes;
+  }
+
+  function previewText(message) {
+    const content = (message.content || "").trim();
+    if (!content) return attachmentText(message);
+    if (/^https?:\/\/(\S+\.)?(tenor\.com|giphy\.com)\/\S+$/.test(content)) return "Sent a GIF";
+    const userName = (id) => {
+      const user = d.stores.UserStore.getUser(id) || (message.mentions || []).find((u) => u.id === id);
+      return user ? displayName(user) : "someone";
+    };
+    const roleName = (id) => {
+      const role = guildId() && d.stores.GuildRoleStore?.getRole?.(guildId(), id);
+      return (role && role.name) || "role";
+    };
+    const channelName = (id) => d.stores.ChannelStore?.getChannel?.(id)?.name || "channel";
+    const time = (seconds) => new Date(Number(seconds) * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const text = content
+      .replace(/```(?:[\w+-]*\n)?([\s\S]*?)```/g, "$1")
+      .replace(/<@!?(\d+)>/g, (_, id) => `@${userName(id)}`)
+      .replace(/<@&(\d+)>/g, (_, id) => `@${roleName(id)}`)
+      .replace(/<#(\d+)>/g, (_, id) => `#${channelName(id)}`)
+      .replace(/<a?:(\w+):\d+>/g, ":$1:")
+      .replace(/<t:(-?\d+)(?::\w)?>/g, (_, seconds) => time(seconds))
+      .replace(/\[([^\]\n]+)\]\(<?https?:\/\/[^)\s]+>?\)/g, "$1")
+      .replace(/^(?:>>> |> |#{1,3} |-# )/gm, "")
+      .replace(/\*\*|__|~~|`/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return text || attachmentText(message);
+  }
+
+  function attachmentText(message) {
+    const files = message.attachments || [];
+    if ((message.flags || 0) & 8192) return "Sent a voice message";
+    if (files.length > 0) {
+      const kind = (file) => String(file.content_type || "").split("/")[0];
+      const n = files.length;
+      if (files.every((f) => kind(f) === "image")) return n === 1 ? "Sent a photo" : `Sent ${n} photos`;
+      if (files.every((f) => kind(f) === "video")) return n === 1 ? "Sent a video" : `Sent ${n} videos`;
+      return n === 1 ? `Sent ${files[0].filename || "a file"}` : `Sent ${n} files`;
+    }
+    const stickers = message.sticker_items || message.stickers || [];
+    if (stickers.length > 0) return stickers[0].name ? `Sent a sticker: ${stickers[0].name}` : "Sent a sticker";
+    if (message.poll) return message.poll.question && message.poll.question.text ? `Poll: ${message.poll.question.text}` : "Sent a poll";
+    if ((message.message_snapshots || []).length > 0) return "Forwarded a message";
+    return "Sent a message";
   }
 
   // MARK: Menu
@@ -643,6 +857,7 @@
   // MARK: - Start
 
   const listening = [];
+  let dispatcher = null; // Discord's Flux dispatcher, for new messages
   function start() {
     const watched = ["RTCConnectionStore", "ChannelRTCStore", "SpeakingStore", "MediaEngineStore", "VoiceStateStore", "VideoStreamStore", "ApplicationStreamingStore"];
     for (const name of watched) {
@@ -651,6 +866,13 @@
         store.addChangeListener(queueUpdate);
         listening.push(store);
       }
+    }
+    const readStates = d.stores.ReadStateStore;
+    if (readStates) {
+      readStates.addChangeListener(queueUnread);
+      dispatcher = readStates._dispatcher;
+      if (dispatcher && typeof dispatcher.subscribe === "function") dispatcher.subscribe("MESSAGE_CREATE", onMessage);
+      else dispatcher = null;
     }
     holdVideo();
     debug(`ready${d.missing.length ? ` (not found: ${d.missing.join(", ")})` : ""}`);
@@ -688,7 +910,12 @@
     },
     setStashed(side) {
       state.stashed = side;
+      if (side) hideBanner();
       applyClasses();
+    },
+    setShowPreviews(show) {
+      state.previews = !!show;
+      if (!state.previews) hideBanner();
     },
     setShowInset(show) {
       state.showInset = !!show;
@@ -721,6 +948,9 @@
       clearInterval(waiting);
       clearInterval(ticker);
       for (const store of listening) store.removeChangeListener(queueUpdate);
+      if (d && d.stores.ReadStateStore) d.stores.ReadStateStore.removeChangeListener(queueUnread);
+      if (dispatcher) dispatcher.unsubscribe("MESSAGE_CREATE", onMessage);
+      hideBanner();
       releaseVideo();
       releaseVideoHold();
       delete window.__macPip;
